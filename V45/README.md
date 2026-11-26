@@ -85,7 +85,6 @@ Därefter lägger vi till ytterligare en regel som tillåter port `2049` till sa
 
 Port 3306 används för kommunikationen med vår MariaDB-databas och port 2049 används för NFS, vilket EFS använder för filåtkomst.
 
-Eftersom vi har skapat en Inboud rule tidigare som öppnade portarna 1024-65535 behöver vi inte ändra någonting på inbound.
 
 ![alt text](image-1.png)
 
