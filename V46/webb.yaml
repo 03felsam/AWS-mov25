@@ -66,6 +66,16 @@ Resources:
   WebServer:
     Type: AWS::EC2::Instance
     Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyName
+      SubnetId: !ImportValue {"Fn::Sub": "${Prefix}-public-id"}
+      SecurityGroupIds:
+        - !ImportValue {"Fn::Sub": "${Prefix}-web-sg-id"}
+      IamInstanceProfile: !Ref WebInstanceProfile
+      Tags:
+        - Key: Name
+          Value: !Sub ${Prefix}-web
       UserData:
         Fn::Base64: !Sub
           - |
