@@ -1,174 +1,148 @@
-# V46
+# V46 – CloudFormation och stackhantering
 
-**Av Felix Samuelsson**  
+**Av:** Felix Samuelsson  
 **Kurs:** Amazon Web Services (AWS)  
 **GitHub Repo:** https://github.com/03felsam/AWS-mov25
 
-## YAML Basics
-YAML använder vi för att skriva denna miljö 
+## Prepp
 
-Nyckel,kolon, mellanslag, värde
-- Type: AWS::EC2::VPC
+### Viktiga saker att veta
 
-indrag med mellanstag (aldrig tabb) oftast två
+Allt vi skapar går att se i CloudFormation i AWS konsollen.
 
-listor med bindestreck
-- -Key: Name
+Vi kommer att köra skript som skapar en stack vilket kommer skapa allting som är i yaml filen. Dessa stacks om de failar behöver du använda följande kommando för att ta bort den gamla och sedan kan du starta om. 
 
-Kommentarer med #
-
-Text med kolon eller # sätts inom citattecken
-
-Cloudformation tar inte över befintliga resurser den äger bara det som den själv ahr skapat, andbybggda resurser med samma nman krockar
-
-Dock finns det import av befintliga resusrer men allt stöds inte 
-
-Demomiljö 1:
-validate
-````
-aws cloudformation validate-template --template-body file://forsta-temlplate.yaml
-````
-
-Bash kommando
-````bash
-aws cloudformation deploy --template-file file://forsta-temlplate.yaml --stack-name novatrix-demo
-````
-Powershell kommando
-````powershell
-aws cloudformation deploy --template-file .\forsta-temlplate.yaml --stack-name novatrix-demo  
-````
-
-kör två gånger om det fungerar!
-andra gången ska det inte skapa någonting
-![alt text](image.png)
-
-För att se resultat kan du kolla i antingen VPC för det vad det vi skapade eller cloudformation för att se allting cloudformation har skapat.
-
-## Tips and tricks
-
-
-- --parameter-overrides: Ändrar parametrar i scripten!
-
-- !Ref : Ger en parameter dess värde, ref på en resurs ger oftast dess id
-
-- !Sub : Sätter ihop text med värden: ${Prefix}-vpc
-- !GetAtt : hämtar en genskap som inte är id:t 
-- Export : get värdet ett namn som andra stackar kan läsa.
-- ImportValue : hämtar från export
-- Pseudoparametrar och !GetAZs : ger regioners availability zones och används för att göra templates användbara i andra regioner.
-- AMI skiljer sig mellan regioner och ändras oftas så borde paramatiseras 
-- Change Sets : visar vad en deploy skulle göra, antingen typ add modify eller remove per resurs och kan bygga om resursers på nytt.
-- Updates requires på typens sida i dokumentationensäger vad som orsakar ett objekt att behövas byggas om helt eller bara uppdateras.
-- Rollback : MIsslyckas något rullar Cloudformation tillbaka   
-
-Anvönds för att ta bort stackeni rätt ordning 
-````
- aws cloudformatino delete-stack --stack-name namnet
-````
-- cfn-lint i VS code hittar mycket ver i validering jämfört med de andra. 
-
-- Vi kommer använda Secret manager för vissa lösenord och kostar lite i kostnadstänket så vi är aware. 
-
-Här är länken till dokumentationen!
-https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpc.html
-
-## Deploy parametrad
-
-````
-aws cloudformation deploy --template-file parametrar.yaml --stack-name novatrix-demo --parameter-overrides Prefix=novatrix-param
-````
-
-````
-aws cloudformation describe-stacks --stack-name novatrix-demo --query "Stacks[0].Outputs" --output table
-````
-Lägg till en extra tagg som är 
-- Key: Course
-    Value: MOV25
-kör vi en likadan deploy som tidigare med --no-execute-changeset kommer den att visa vilka ändringar som kommer köras
-````
-aws cloudformation deploy --template-file parametrar.yaml --stack-name novatrix-demo --no-execute-changeset
-````
-När du kär detta kommando får du ett tilll kommando du kan köra för att se allting som kommer skapas
-![alt text](image-1.png)
-
-Du kan även se detta i CloudFormation genom att gå på Stack -> **Change sets** så kan du se allting men du kan få samma view som kommandot tidigare genom att kolla i **JSON Changes**
-
-och Du kan launcha det från konsollen genom att trycka på **Execute Change Set** uppe i högra hörnet!
-
-
-För att ta bort stacken kör följande(om du inte lägger till en echo kommer du inte få veta någonting): 
-````
+```bash
 aws cloudformation delete-stack --stack-name novatrix-demo; echo "borttagning startad"
-````
+```
 
-Vad vi kommer göra är att konfigurera 3 olika stackar för att kunna bygga våran mijö. För enklare hantering och enklare development.
+Det vi ska göra är att konfigurera tre olika stackar för att kunna bygga vår miljö nämnligen nätgverk, data och webb.
 
-## Ta bort manuell miljö
+Om du vill ta bort miljön sedan igen så ska du ta bort först **Webb** sedan **Data** och slutligen **Nätverk** för att allting ska tas bort i rätt ordning.
 
-För att kunna använda cloudformation kan vi inte ha krockande namn så vi ska ta bort allting vi skapade manuellt.
+## Ta bort den manuella miljön
 
-I denna ordning tar jag bort det 
+För att kunna använda CloudFormation får vi inte ha resurser med namn som krockar med det vi vill skapa. Därför ska vi ta bort allt som vi tidigare skapade manuellt.
 
-**VI HAR KVAR VÅRA S3 BUCKETS MED BACKUP I**
+Vi tar bort resurserna i följande ordning så att det inte uppstår några problem. 
 
-Resten tar vi bort i denna ordning
-1. Instans 
-2. Databas (rds)
-3. Elastic File system
-4. Subnet groups(at database place)
+Men det viktigaste är **Vi behåller våra S3-buckets med backup i, som vi skapade förra vecka**
+
+Resten tar vi bort i denna ordning:
+
+1. Ec2 Instans
+2. Databas (RDS)
+3. Elastic File System (EFS)
+4. Subnet Groups
 5. VPC
-6. Novatrix-ec2-s3-read role
+6. `novatrix-ec2-s3-read`-rollen
 
+Sedan använder vi våra tre YAML-filer för att skapa våran miljö.
 
-Sedan använder vi våra 3 yaml filer
+## Skapa miljön
 
-andreas använder denna koden för hans nätverk yaml
-````
-aws cloudformation deploy --template-file <name> --stack-name novatrix-natverk --parameter-overrides MyIp=$(curl -s https://checkip.amazonaws.com)/32
-````
+### Deploya nätverk
 
+Detta är kommandot jag använde för att deploya nätverket. Mallen är parametriserad så att det går att använda andra namn än Novatrix om man vill ändra det.
 
+```bash
+aws cloudformation deploy --template-file natverk.yaml --stack-name novatrix-natverk --parameter-overrides MyIp=$(curl -s https://checkip.amazonaws.com)/32
+```
 
-Andreas command för webb
+Vänta tills den föregående stacken är helt klar innan du startar nästa.
 
-````
-aws cloudformation deploy --template-file <name> --stack-name novatrix-webb --capabilities CAPABILITY_NAMED_IAM --parameter-overrides KeyName=din-nyckel Databucket=novatrix-data-80andsve-01 BackupBucket=novatrix-backup-80andsve-01
-````
+### Deploya Data
 
-För att få ut lösenordet för ditt databas
-````
-aws secretsmanager get-secret-value --secret-id arn: <> --query SecretString --output text
-````
+Data-stack tar extra tid eftersom den skapar en databas. Det kan ta upp till 10 minuter.
 
-Vad jag använde för att deploya
-````
-aws cloudformation deploy --template-file natverk.yaml --stack-name novatrix-natverk --parameter-overrides MyIp=83.251.180.30/32 
-````
-Deploya webb
-````
-aws cloudformation deploy --template-file webb.yaml --stack-name novatrix-webb --capabilities CAPABILITY_NAMED_IAM --parameter-overrides KeyName=novatrix-key DataBucket=novatrix-data-03felsam-01 BackupBucket=novatrix-backup-03felsam 
-````
+```bash
+aws cloudformation deploy --template-file data.yaml --stack-name novatrix-data
+```
 
-Få ut outputs för vilken stack du väljer, i detta faller är det novatrix webb men används också för data till exempel
-````
-aws cloudformation describe-stacks --stack-name novatrix-webb --query "Stacks[0].Outputs[].[OutputKey,OutputValue]" --output table
-````
+### Deploya Webb
+Det viktiga med denna deploy är att du måste ha namnen på dina buckets och namnet på ditt Key pair i azure.
+```bash
+aws cloudformation deploy --template-file webb.yaml --stack-name novatrix-webb --capabilities CAPABILITY_NAMED_IAM --parameter-overrides KeyName=novatrix-key DataBucket=novatrix-data-03felsam-01 BackupBucket=novatrix-backup-03felsam
+```
+
+Här är alla mina skapade stacks!
 
 ![alt text](image-2.png)
+
+Kom ihåg att om det går fel och du får en error kan dubehöva ta bort stacken med kommandot tidigare i guiden. 
+
+### Hämta Outputs från en stack
+
+För att få ut Outputs från den stack du väljer använder du följande kommando. Outputs används för konfiguration. I detta fall hämtar vi från `novatrix-webb`, men samma sak kan göras från exempelvis Data-stacken.
+
+```bash
+aws cloudformation describe-stacks --stack-name novatrix-webb --query "Stacks[0].Outputs[].[OutputKey,OutputValue]" --output table
+```
+
+Här är ett exempel på Outputs från Webb-stacken!
+
 ![alt text](image-3.png)
+
+Här är då startpunkten efter att vi har konfigurerat vår miljö. Då vi ska knofigurera och starta wordpress.
+
 ![alt text](image-4.png)
 
+Konfigurationen av WordPress är densamma som i föregående uppgift. Hämta bara din DB Endpoint från Outputs och ange den som Database Host.
 
-Konfigurera Wordpress är samma som förut få bara din DBendpoint output och sätt den på database host 
+Verifieringen görs på samma sätt som i vecka 45. Vi laddar upp en bild på webbsidan och använder sedan kommandon för att kontrollera att den finns i databasen och att allt är korrekt kopplat.
 
-
-Verifiering är likadant som vecka 45 med att ladda upp en bild på webbsidan och sedan använda kommandon för att se så den finns i databasen och är kopplad.
 ![alt text](image-5.png)
 
-Sedan för att verifiera att den kan uppdateras ska vi gå till databasen och adda taggen
+## Uppdatera databastaggar
 
-````
-Tags: 
-    -Key: Course
-    Value: MOV25
-````
+För att verifiera att databasen kan uppdateras ska vi gå till databasen och lägga till en tagg. Detta är för versionshantering.
+
+Du kan även hitta vilka inställningar som inte går att ändra på databasen utan att återskapa den. Detta kan du hitta på AWS dokumentationssida senare under Tips and Tricks.
+
+```yaml
+Tags:
+    - Key: Course
+      Value: MOV25
+```
+
+Använd sedan följande kommando:
+
+```bash
+aws cloudformation deploy --template-file data.yaml --stack-name novatrix-data --no-execute-changeset
+```
+
+På så sätt kan vi se om den kommer att uppdateras på rätt sätt!
+
+![alt text](image-6.png)
+
+Som vi kan se här finns vår tagguppdatering.
+
+Här ser vi att `Course` har blivit uppdaterad.
+
+![alt text](image-7.png)
+
+## Tips and Tricks
+
+- **`--parameter-overrides`** – Ändrar parametrar i skripten.
+- **`!Ref`** – Ger en parameter dess värde. `Ref` på en resurs ger oftast dess ID.
+- **`!Sub`** – Sätter ihop text med värden, exempelvis `${Prefix}-vpc`.
+- **`!GetAtt`** – Hämtar en egenskap som inte är ID:t.
+- **`Export`** – Exporterar ett värde med ett namn som andra stackar kan läsa.
+- **`ImportValue`** – Hämtar ett värde från en export.
+- **Pseudoparametrar och `!GetAZs`** – Ger regionens Availability Zones och används för att göra templates användbara i andra regioner.
+- **AMI** – Skiljer sig mellan regioner och ändras ofta. Därför bör den parametriseras.
+- **Change Sets** – Visar vad en deploy skulle göra, exempelvis Add, Modify eller Remove per resurs. Det kan även visa om resurser behöver byggas om.
+- **Updates Requires** – På resursens dokumentationssida visar vad som krävs för en uppdatering och om objektet behöver återskapas helt eller bara uppdateras.
+- **Rollback** – Om något misslyckas rullar CloudFormation tillbaka ändringarna.
+- Används för att ta bort stacken i rätt ordning:
+
+```bash
+aws cloudformatino delete-stack --stack-name namnet
+```
+
+- **cfn-lint** – Ett verktyg i VS Code som hittar många fel vid validering jämfört med andra verktyg.
+- Vi kommer att använda **Secrets Manager** för vissa lösenord. Det medför en viss kostnad, vilket vi behöver vara medvetna om.
+
+Här är länken till dokumentationen:
+
+https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-ec2-vpc.html
