@@ -164,3 +164,11 @@ Konfigurera Wordpress är samma som förut få bara din DBendpoint output och s�
 
 Verifiering är likadant som vecka 45 med att ladda upp en bild på webbsidan och sedan använda kommandon för att se så den finns i databasen och är kopplad.
 ![alt text](image-5.png)
+
+Sedan för att verifiera att den kan uppdateras ska vi gå till databasen och adda taggen
+
+````
+Tags: 
+    -Key: Course
+    Value: MOV25
+````
