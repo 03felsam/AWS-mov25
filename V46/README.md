@@ -139,3 +139,28 @@ För att få ut lösenordet för ditt databas
 ````
 aws secretsmanager get-secret-value --secret-id arn: <> --query SecretString --output text
 ````
+
+Vad jag använde för att deploya
+````
+aws cloudformation deploy --template-file natverk.yaml --stack-name novatrix-natverk --parameter-overrides MyIp=83.251.180.30/32 
+````
+Deploya webb
+````
+aws cloudformation deploy --template-file webb.yaml --stack-name novatrix-webb --capabilities CAPABILITY_NAMED_IAM --parameter-overrides KeyName=novatrix-key DataBucket=novatrix-data-03felsam-01 BackupBucket=novatrix-backup-03felsam 
+````
+
+Få ut outputs för vilken stack du väljer, i detta faller är det novatrix webb men används också för data till exempel
+````
+aws cloudformation describe-stacks --stack-name novatrix-webb --query "Stacks[0].Outputs[].[OutputKey,OutputValue]" --output table
+````
+
+![alt text](image-2.png)
+![alt text](image-3.png)
+![alt text](image-4.png)
+
+
+Konfigurera Wordpress är samma som förut få bara din DBendpoint output och sätt den på database host 
+
+
+Verifiering är likadant som vecka 45 med att ladda upp en bild på webbsidan och sedan använda kommandon för att se så den finns i databasen och är kopplad.
+![alt text](image-5.png)
