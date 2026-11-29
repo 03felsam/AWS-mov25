@@ -8,6 +8,12 @@
 
 ### Viktiga saker att veta
 
+Även om du använder klara skriptar validera alltid innan du deployar. 
+Exempel på validering är
+````
+aws cloudformation validate-template --template-body file://webb.yaml 
+````
+
 Allt vi skapar går att se i CloudFormation i AWS konsollen.
 
 Vi kommer att köra skript som skapar en stack vilket kommer skapa allting som är i yaml filen. Dessa stacks om de failar behöver du använda följande kommando för att ta bort den gamla och sedan kan du starta om. 
@@ -105,7 +111,7 @@ Tags:
       Value: MOV25
 ```
 
-Använd sedan följande kommando:
+Använd sedan följande kommando för att itne trycka igenom changes direkt utan granska dom innan de gå i effekt:
 
 ```bash
 aws cloudformation deploy --template-file data.yaml --stack-name novatrix-data --no-execute-changeset
@@ -120,6 +126,11 @@ Som vi kan se här finns vår tagguppdatering.
 Här ser vi att `Course` har blivit uppdaterad.
 
 ![alt text](image-7.png)
+
+För att se vad ett --no-execute-changeset komemr att ändra kan du köra fäljande kommando.
+````
+CS=$(aws cloudformation list-change-sets --stack-name novatrix-webb --query "Summaries[0].ChangeSetName" --output text); echo "CS=$CS"; aws cloudformation describe-change-set --stack-name novatrix-webb --change-set-name "$CS" --query "Changes[].ResourceChange.[Action,LogicalResourceId,Replacement]" --output table
+````
 
 ## Tips and Tricks
 
