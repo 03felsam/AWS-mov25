@@ -1,0 +1,126 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: IAM role and instance profile for Nordvik EC2 web servers
+
+Parameters:
+
+  Prefix:
+    Type: String
+    Default: nordvik
+    Description: Resource name prefix
+
+  DataBucket:
+    Type: String
+    Description: Name of the S3 bucket containing data
+
+  BackupBucket:
+    Type: String
+    Description: Name of the S3 bucket containing Nordvik backups
+
+Resources:
+
+  # EC2 IAM Role
+  WebServerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${Prefix}-ec2-web-role'
+      Description: IAM role for Nordvik web server EC2 instances
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+
+
+      Policies:
+        - PolicyName: !Sub '${Prefix}-s3-data-access'
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+
+              # List and read application data
+              - Sid: ListDataBucket
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucket}'
+
+              - Sid: ReadDataObjects
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucket}/*'
+
+        - PolicyName: !Sub '${Prefix}-s3-backup-access'
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+
+              # List only the backup folder
+              - Sid: ListBackupBucket
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${BackupBucket}'
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - 'backup/*'
+                      - 'backup/'
+
+              # Read and write backup files, but never delete
+              - Sid: ReadWriteBackupObjects
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${BackupBucket}/backup/*'
+
+        - PolicyName: !Sub '${Prefix}-cloudwatch-parameter-access'
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/AmazonCloudWatch-${Prefix}"
+
+        - PolicyName: nordvik-secrets-access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource:
+                  Fn::ImportValue:
+                    Fn::Sub: "${Prefix}-db-secret-arn"
+
+  # EC2 Instance Profile
+  WebServerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub '${Prefix}-ec2-instance-profile'
+      Roles:
+        - !Ref WebServerRole
+
+Outputs:
+
+  InstanceProfileName:
+    Description: Instance Profile name to use in the EC2 Launch Template
+    Value: !Ref WebServerInstanceProfile
+    Export:
+      Name: !Sub '${Prefix}-InstanceProfileName'
+
+  InstanceProfileArn:
+    Description: Instance Profile ARN
+    Value: !GetAtt WebServerInstanceProfile.Arn
+
+  WebServerRoleArn:
+    Description: IAM Role ARN
+    Value: !GetAtt WebServerRole.Arn

@@ -1,0 +1,254 @@
+
+AWSTemplateFormatVersion: "2010-09-09"
+Description: "Nordvik compute layer: ALB, Launch Template, Auto Scaling and CPU scaling."
+
+Parameters:
+  Prefix:
+    Type: String
+    Default: nordvik
+    AllowedPattern: "[a-z][a-z0-9-]*"
+
+  InstanceType:
+    Type: String
+    Default: t3.micro
+
+
+  MinSize:
+    Type: Number
+    Default: 2
+
+  DesiredCapacity:
+    Type: Number
+    Default: 2
+
+  MaxSize:
+    Type: Number
+    Default: 4
+  
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Name of an existing EC2 KeyPair to enable SSH access to the instances
+
+Resources:
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub "${Prefix}-web-lt"
+      LaunchTemplateData:
+        ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
+        InstanceType: !Ref InstanceType
+        KeyName: !Ref KeyName
+        IamInstanceProfile:
+          Name:
+            Fn::ImportValue: nordvik-InstanceProfileName
+        Monitoring:
+          Enabled: true
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            Groups:
+              - Fn::ImportValue:
+                  !Sub "${Prefix}-web-sg-id"
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 12
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+        UserData:
+          Fn::Base64:
+            Fn::Sub:
+              - |
+                    #!/bin/bash
+                    set -euo pipefail
+
+                    # Install required packages
+                    dnf install -y httpd php php-mysqlnd php-gd php-mbstring php-xml mariadb105 amazon-efs-utils awscli-2 python3
+
+                    # Mount EFS on wp-content
+                    mkdir -p /var/www/html/wp-content
+                    echo "${EfsId}:/ /var/www/html/wp-content efs _netdev,noresvport,tls 0 0" >> /etc/fstab
+
+                    for i in 1 2 3 4 5 6 7 8 9 10; do
+                      mount -a && mountpoint -q /var/www/html/wp-content && break
+                      sleep 15
+                    done
+
+                    mountpoint -q /var/www/html/wp-content
+
+                    # Download WordPress
+                    cd /tmp
+                    curl -sSLo latest.tar.gz https://wordpress.org/latest.tar.gz
+                    tar -xzf latest.tar.gz
+                    cp -rn /tmp/wordpress/. /var/www/html/
+
+                    # Create wp-config.php if it does not already exist
+                    if [ ! -f /var/www/html/wp-config.php ]; then
+
+                      # Retrieve database credentials from Secrets Manager
+                      SECRET_JSON=$(aws secretsmanager get-secret-value \
+                        --secret-id "${DbSecretArn}" \
+                        --region "${AWS::Region}" \
+                        --query SecretString \
+                        --output text)
+
+                      export WP_DB_USER=$(echo "$SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["username"])')
+                      export WP_DB_PASSWORD=$(echo "$SECRET_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["password"])')
+                      export WP_DB_NAME="wordpress"
+                      export WP_DB_HOST="${DbEndpoint}"
+
+                      # Generate wp-config.php from the WordPress sample
+                      python3 - <<'PY'
+                    import os
+                    import re
+                    import json
+
+                    path = "/var/www/html/wp-config-sample.php"
+
+                    with open(path, "r") as file:
+                        config = file.read()
+
+                    replacements = {
+                        "DB_NAME": os.environ["WP_DB_NAME"],
+                        "DB_USER": os.environ["WP_DB_USER"],
+                        "DB_PASSWORD": os.environ["WP_DB_PASSWORD"],
+                        "DB_HOST": os.environ["WP_DB_HOST"]
+                    }
+
+                    for key, value in replacements.items():
+                        pattern = r"define\(\s*['\"]" + key + r"['\"],\s*['\"][^'\"]*['\"]\s*\);"
+                        replacement = "define( '" + key + "', " + json.dumps(value) + " );"
+                        config, count = re.subn(pattern, lambda match, replacement=replacement: replacement, config)
+
+                        if count != 1:
+                            raise RuntimeError("Could not configure " + key)
+
+                    with open("/var/www/html/wp-config.php", "w") as file:
+                        file.write(config)
+                    PY
+
+                      chmod 640 /var/www/html/wp-config.php
+                      chown apache:apache /var/www/html/wp-config.php
+
+                    fi
+
+                    # Set ownership and start services
+                    chown -R apache:apache /var/www/html
+
+                    # Configure and start CloudWatch Agent
+                    systemctl enable --now php-fpm httpd
+                    dnf install -y amazon-cloudwatch-agent
+                    /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config \
+                    -m ec2 -s -c ssm:AmazonCloudWatch-nordvik
+
+              - EfsId:
+                  Fn::ImportValue:
+                    !Sub "${Prefix}-efs-id"
+                DbEndpoint:
+                  Fn::ImportValue:
+                    !Sub "${Prefix}-db-endpoint"
+                DbSecretArn:
+                  Fn::ImportValue:
+                    !Sub "${Prefix}-db-secret-arn"
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub "${Prefix}-web-tg"
+      VpcId:
+        Fn::ImportValue:
+          !Sub "${Prefix}-vpc-id"
+      Protocol: HTTP
+      Port: 80
+      TargetType: instance
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: /wp-login.php
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher:
+        HttpCode: "200-399"
+
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub "${Prefix}-alb"
+      Type: application
+      Scheme: internet-facing
+      IpAddressType: ipv4
+      Subnets:
+        - Fn::ImportValue:
+            !Sub "${Prefix}-public-subnet-id"
+        - Fn::ImportValue:
+            !Sub "${Prefix}-public-subnet-b-id"
+      SecurityGroups:
+        - Fn::ImportValue:
+            !Sub "${Prefix}-alb-sg-id"
+
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  AutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: !Sub "${Prefix}-web-asg"
+      MinSize: !Ref MinSize
+      DesiredCapacity: !Ref DesiredCapacity
+      MaxSize: !Ref MaxSize
+      VPCZoneIdentifier:
+        - Fn::ImportValue:
+            !Sub "${Prefix}-public-subnet-id"
+        - Fn::ImportValue:
+            !Sub "${Prefix}-public-subnet-b-id"
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      TargetGroupARNs:
+        - !Ref TargetGroup
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 900
+      Tags:
+        - Key: Name
+          Value: !Sub "${Prefix}-web"
+          PropagateAtLaunch: true
+
+  CpuTargetTracking:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref AutoScalingGroup
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: 50
+      EstimatedInstanceWarmup: 300
+
+Outputs:
+  SiteUrl:
+    Description: "HTTP URL for the Nordvik WordPress site"
+    Value: !Sub "http://${LoadBalancer.DNSName}"
+
+  LoadBalancerDNS:
+    Value: !GetAtt LoadBalancer.DNSName
+
+  TargetGroupArn:
+    Value: !Ref TargetGroup
+
+  AutoScalingGroupName:
+    Value: !Ref AutoScalingGroup
+
+  LaunchTemplateId:
+    Value: !Ref LaunchTemplate
