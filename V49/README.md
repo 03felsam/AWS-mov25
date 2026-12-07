@@ -2,7 +2,7 @@
 
 ##  Inledning
 
-Nordvik har en 
+Företaget Nordvik har hyrt in oss för att driftsätta och konfigurera deras nya aws miljö och användarportal. Detta involverar planering och hantedring av budget samt infrastruktur från deras krav. Därför kommer jag argumentera för det positiva och negativa som vi kan designa denna miljö runt. 
 
 ##  Deployment 
 
@@ -12,7 +12,8 @@ I detta avsnitt dokumenteras installationen i den ordning som CloudFormation-sta
 
 ### Steg 1 – `network2.yaml`
 
-**Deployment:** Skapa nätverksinfrastrukturen.
+**Deployment:** Skapa nätverksinfrastrukturen. 
+MyIp borde konfigureras efter företagets subnet men kommer under denna labb vara min IP
 
 ```bash
 aws cloudformation deploy --template-file network2.yaml --stack-name nordvik-natverk --parameter-overrides MyIp=$(curl -s https://checkip.amazonaws.com)/32
@@ -45,7 +46,7 @@ aws cloudformation deploy --template-file database2.yaml --stack-name nordvik-da
 
 **Förklaring**
 
-Databasen innehåller webbplatsens information och ska inte kunna nås direkt från internet. Backup av databas är i denna testmiljö 1 dag på grund av free tier i AWS men borde vara 30 i en riktig miljö. Secrets Manager hanterar databasuppgifterna utan att lösenord behöver skrivas in direkt i konfigurationsfiler(Förutom nwordpress konfiguration). EFS ger webbservrarna tillgång till samma delade filer, exempelvis WordPress uppladdningar och tillägg.
+Databasen innehåller webbplatsens information och ska inte kunna nås direkt från internet. Backup av databas är i denna testmiljö 1 dag på grund av free tier i AWS men borde vara 30 i en riktig miljö och är automatiska säkerhetskopior från RDS. Secrets Manager hanterar databasuppgifterna utan att lösenord behöver skrivas in direkt i konfigurationsfiler(Förutom nwordpress konfiguration). EFS ger webbservrarna tillgång till samma delade filer, exempelvis WordPress uppladdningar och tillägg.
 
 ### Steg 3 – `iam.yaml`
 
@@ -84,10 +85,11 @@ aws cloudformation deploy --template-file monitoring.yaml --stack-name nordvik-m
 - CloudWatch Log Groups för webbserverloggar.
 - En konfiguration för CloudWatch Agent i Systems Manager Parameter Store.
 - CloudWatch-larm för CPU, minne och diskutrymme.
+- Budgetlarm vid över 120 USD i månaden.
 
 **Förklaring**
 
-Övervakningen gör det möjligt att upptäcka problem innan de påverkar webbplatsen. Larm skickas när resursanvändningen överstiger de valda gränsvärdena. E-postprenumerationen måste bekräftas via länken som AWS skickar.
+Övervakningen gör det möjligt att upptäcka problem innan de påverkar webbplatsen. Larm skickas när resursanvändningen överstiger de valda gränsvärdena, i detta fallet använder vi CPU High, Memory High, Disk used percent som larm. E-postprenumerationen måste bekräftas via länken som AWS skickar.
 
 ### Steg 5 – `compute.yaml`
 
@@ -110,7 +112,7 @@ aws cloudformation deploy --template-file compute.yaml --stack-name nordvik-comp
 
 **Förklaring**
 
-ALB fördelar inkommande trafik mellan webbservrarna. Auto Scaling Group kan starta fler instanser när behovet ökar och ersätta instanser som slutar fungera. Launch Template säkerställer att nya instanser får samma grundkonfiguration.
+ALB fördelar inkommande trafik mellan webbservrarna. Auto Scaling Group kan starta fler instanser när CPU har varigt över 50% i 300 sekunder och ersätta instanser som slutar fungera. Launch Template säkerställer att nya instanser får samma grundkonfiguration.
 
 
 **Fortsätt konfiguration** 
@@ -135,62 +137,133 @@ Detta ger två webbservrar som standard och möjlighet att skala upp till fyra.
 
 Efter deployment genomförs de moment som inte ingår i CloudFormation:
 - Skapa användare
+- Användares säkerhetsgrupper
+- Data och backup bucket(borde ha skapats innan steg 3)
 - S3 Bucket livecycle rules för 30 dagar
 - Verifiera Cloudwatch agent och alarm fungerar
 - Skapa alarm Dashboard
 
+Anledningen till att dessa resurser skapas utanför stacken är så att de inte påverkas av rivning av våra stackar. Detat är för att till exempel alla konton och s3 buckets med backups ska finnas kvar och inte kan råkas avinstalleras. Verifiering och dokumentation av detta gårs igenom senare.
+
+### Konsult restriction
+
+Filen Konsult-grupp-nordvik.json är den jag använder för att begränsa accessen till våran konsultgrupp. Vilket jag sedan lägger våran konsult användare i.
+
+Sammanfattning var våran policy inehåller:
+![alt text](image-11.png)
+
+
+Verifiering att kevin inte kan göra vissa actions.
+
+
+![alt text](image-12.png)
+
+![alt text](image-13.png)
+
+Kan dock fortfarande se Ec2 Instanser som vi sa.
+![alt text](image-14.png)
+
+
+Men han kan lista alla buckets och bara gå in på de två nordvik buckets
+![alt text](image-15.png)
 ## Planering och motivering av arkitekturen
 
 ### Kapacitetsbehov
 
 Uppgiften anger cirka 2 600 besök per dag och en genomsnittlig besöksstorlek på 2 MB. Normal belastning uppskattas till 10–20 samtidiga besökare, med trafiktoppar på upp till 120 samtidiga besökare.
 
-Enligt uppgiftens uppskattning klarar en `t3.micro` ungefär 30 samtidiga besökare vid 70 procent CPU-belastning. Därför används 2 till 4 instanser i en Auto Scaling Group i stället för en ensam webbserver. Teoretiskt sätt skulle detta klara upp till ungefär 165 användare samtidigt vid 100% CPU usage för 4 instanser. Detta är dock inte hållbart utan borde ändras till 5 max instanser vid ökat behov men 4 instanser kan hantera 120 användare. 
+Enligt resultatet vi fick från uppgiften klarar en t3.micro cirka 30 samtidiga besökare innan CPU-belastningen överstiger 70 %. Fyra instanser ger därför en uppskattad kapacitet på våran 120 samtidiga besökare vid den uppmätta belastningsnivån och är nog för denna uppgift. Teoretiskt kan instanserna hantera fler besökare med de extra CPU procenten mellan 70-100% men detta är inte säkert att instanserna skalar rätt och borde öka instanserna eller instance type med fler resurser.
+
+Auto Scaling Group är konfigurerad med två instanser som grundkapacitet och kan öka till fyra. Detta ger en rimlig grund för normal trafik och möjlighet att hantera trafiktoppar.
+
+Om en hel Availability Zone försvinner och instanserna är jämnt fördelade mellan zonerna återstår normalt två instanser. Dessa motsvarar cirka 60 samtidiga besökare enligt testvärdet. För att garantera drift för 120 samtidiga besökare även vid ett zonbortfall behövs större instanser eller ytterligare kapacitet i den kvarvarande zonen.
+
+Våran loadbalancer ska hantera 2600 besökare per dag då varje besäkare tar ungefär 2mb av trafik. det är alltså 5,2BG av besökar trafik per dag och ungefär 156 GB per månad. Dock är detta bara med daglig drift utan inräktning från våra 120 besökare dagar i slutet av månaden.
 
 ### Tillgänglighet och skalbarhet
 
-Lösningen använder två Availability Zones för att minska beroendet av en enskild zon. ALB fördelar trafiken mellan webbservrarna och Auto Scaling Group kan ersätta felaktiga instanser.
+Lösningen använder två Availability Zones för att minska beroendet av en enskild zon och få redudans. ALB kan skicka trafik till de webbservrar som fortfarande är friska, och Auto Scaling Group kan ersätta instanser som slutar fungera.
 
-Det är viktigt att skilja mellan att ha två zoner och att vara fullt dimensionerad för ett zonbortfall. Med högst fyra instanser totalt är det inte automatiskt garanterat att återstående zon kan hantera alla 120 samtidiga besökare efter ett zonbortfall.
+Det finns dock en begränsning i den nuvarande miljön att RDS är Single-AZ, vilket innebär att databasen inte har automatisk failover till en annan zon. Därför kan webbplatsen fortfarande ha fungerande webbservrar men ändå inte kunna visa innehåll om databasen blir otillgänglig vid zonavfall.
+
+För att uppfylla kravet på hög tillgänglighet behöver RDS konfigureras med Multi-AZ. Detta innebär dock en extra kostnad som behöver vägas mot budgetkravet.
 
 ### Nätverksdesign
 
-VPC delas upp i publika och privata subnät. Webbservrarna placeras i publika subnät i den nuvarande labbkonfigurationen för att få utgående internetåtkomst utan NAT Gateway. Databasen och EFS ligger i privata subnät som inte kan nås av internet för säkerhetsanledningar.
+VPC delas upp i 2 publika och 2 privata subnät. Webbservrarna placeras i publika subnät i den nuvarande labbkonfigurationen för att få utgående internetåtkomst och sprids mellan två availability zones genom autoscaling group. Databasen och EFS ligger i privata subnät som inte kan nås av internet för säkerhetsanledningar.
 
-Detta är en förenklad labblösning. I en mer säker produktionslösning bör webbservrarna normalt ligga i privata subnät bakom en publik lastbalanserare men är fortfarande säker på grund av våra NACL regler och säkerhetsgrupper.
+Detta är en förenklad labblösning. I en mer säker produktionslösning bör webbservrarna normalt ligga i privata subnät bakom en publik lastbalanserare men är i våran miljö fortfarande säker på grund av våra NACL regler och säkerhetsgrupper som begränsar kopplingarna.
 
 ### Säkerhet och behörigheter
 
-Security Groups begränsar trafiken mellan resurserna. Databasen accepterar endast anslutningar från webbservrarna och är inte publikt tillgänglig. SSH begränsas till kontorets IP-adress men är just nu i denna miljö baserad på min.
+Security Groups för våra resurser används för att begränsa trafiken mellan resurserna. Som exempel accepterar databasen och våran EFS endast anslutningar från webbservrarna genom deras specifika portar och är inte publikt tillgänglig. SSH begränsas till kontorets IP-adress men är just nu i denna miljö baserad på min privata. Samt nästan all internett trafik går igenom våran loadbalancer(inte SSH) innan det når våra webbservrar.
+
+Det ska även skapas grupper för en konsult och nordviks 3 admins. Huvudskillnaderna mellan admin och konsult är att konsult ska bara få läsa Ec2instanser, cloudwatch-larm och loggar medans admins ska kunna modifiera allting i miljön för drift anledningar.  
+
+Det finns ett argument för att konfigurera konsult och  admin säkerhets grupperna genom våran IAM stack. Men personligen tycker jag att rättigheter ska konfigureras för hand så det kan verifieras och inte har någon chans att tas bort.
 
 IAM-rollen ger EC2-instanserna de behörigheter de behöver utan att åtkomstnycklar lagras på servrarna.
 
 ### Databas, filer och säkerhetskopior
 
-RDS används för WordPress-databasen och EFS för delade webbplatsfiler. S3 används för säkerhetskopior utanför webbservrarna.
+RDS MariaDB används för WordPress-databasen och EFS för delade webbplatsfiler. S3 används för säkerhetskopior utanför webbservrarna.
 
 Databasens automatiska säkerhetskopiering och S3-lagringens livscykelregler behöver kontrolleras mot kravet på 30 dagars lagring. EFS och RDS är krypterade.
 
+Angående lagring på databasen valdes 20 GB vilket är betydligt mer än uppgiften behöver men är enkelt att hantera i flera år frammåt. Detta är för att databasen har en satt gräns och borde ha extra plats att växa med miljö till skillnad från EFS som automatiskt växer med det faktiska lagringsbehovet.
+
 ### Övervakning
 
-CloudWatch Agent skickar information om CPU, minne, diskutrymme och webbserverloggar till CloudWatch. Larm skickas via SNS när gränsvärdena överskrids.
+CloudWatch Agent vilket vi har installerade på våran  skickar information om CPU, minne, diskutrymme och webbserverloggar till CloudWatch. Larm har också konfigurerats och skickas via SNS till vald mail när gränsvärdena överskrids.
+
+
+### Budget
+
+Här är ett försök på en budget planering med det viktigaste delarna. En är hög instans av resurser när i princip allting körs på max medans låg är det som standard average drift på. 
+
+[My AWS price calculator](https://calculator.aws/#/estimate?id=e7fb8658b25402dba1465e5e5ee95ad703195dfa)
 
 ## Tester och verifiering
 
-Dokumentera resultatet av följande kontroller:
+### Övriga Verifierings bilder
 
-- CloudFormation-stackarna har status `CREATE_COMPLETE` eller `UPDATE_COMPLETE`.
-- ALB har minst två friska mål när två webbservrar är igång.
-- Webbplatsen går att nå via ALB.
-- WordPress kan ansluta till RDS.
-- RDS är inte publikt tillgänglig.
-- EFS är monterat på webbservrarna.
-- CloudWatch Agent skickar mätvärden och loggar.
-- SNS skickar larm till den bekräftade e-postadressen.
-- En webbserver kan tas ur drift utan att webbplatsen slutar fungera.
+Alla stacks deployade:
+![alt text](image-8.png)
 
-Lägg gärna in skärmbilder från AWS Console som visar stackstatus, ALB:s friska mål, EC2-instanserna och CloudWatch-larmen.
+EC2 Instanser
+![alt text](image-7.png)
 
+Autoscaling group
+![alt text](image-6.png)
+
+Webbsida som körs:
+![alt text](image.png)
+
+Nätverkresurser 
+![alt text](image-9.png)
+
+### Cloudwatch
+
+CPU High
+![alt text](image-1.png)
+
+Memory High
+![alt text](image-2.png)
+
+Disk used percent
+![alt text](image-3.png)
+
+Loggruoup Access
+![alt text](image-4.png)
+
+Loggroup Error
+![alt text](image-5.png)
+
+Monthly budget skapad
+![alt text](image-10.png)
+
+Våra admins och konsult
+![alt text](image-16.png)
 ## Begränsningar och framtida förbättringar
 
 Den nuvarande lösningen är en labbimplementation och har vissa begränsningar:
@@ -202,6 +275,23 @@ Den nuvarande lösningen är en labbimplementation och har vissa begränsningar:
 - EFS-monteringen delar WordPress `wp-content`; WordPress kärnfiler och `wp-config.php` ligger lokalt på respektive EC2-instans.
 
 Framtida förbättringar är att flytta webbservrarna till privata subnät, införa HTTPS, aktivera Multi-AZ för RDS och dimensionera Auto Scaling Group för att klara kraven även vid ett zonbortfall.
+
+### Cloud Naitive
+
+Nordviks nuvarande miljö använder EC2-servrar för att köra WordPress. För att utveckla cloud native kan Nordvik fokusera på att minska manuellt serverunderhåll, automatisera driftsättningar och använda fler hanterade AWS-tjänster.
+
+### 1. Containrar – ECS och Fargate
+
+WordPress kan flyttas från EC2 till containrar med Amazon ECS och AWS Fargate.
+
+Det minskar behovet av att administrera servrarnas operativsystem och gör det enklare att starta fler instanser vid hög belastning.
+
+### 2. Hanterade tjänster – RDS och AWS Backup
+
+Aktivera Multi-AZ för RDS och använd AWS Backup för automatiserade säkerhetskopior av databasen och EFS.
+
+Vilket förbättrar tillgängligheten och minskar IT-driftens manuella arbete med backup och återställning.
+
 
 ## Slutsats
 

@@ -34,14 +34,14 @@ Resources:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/${Prefix}/httpd/access"
-      RetentionInDays: 14
+      RetentionInDays: 30
 
   # Apache error log group
   ApacheErrorLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/${Prefix}/httpd/error"
-      RetentionInDays: 14
+      RetentionInDays: 30
 
   # CloudWatch Agent configuration in Parameter Store
   CloudWatchAgentConfig:
