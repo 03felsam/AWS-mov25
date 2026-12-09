@@ -1,8 +1,57 @@
-# Nordvik Fastigheter AB – AWS-infrastruktur
+# Nordvik Fastigheter AB – AWS-infrastruktur - v49
+
+**Av:** Felix Samuelsson  
+**Kurs:** Amazon Web Services (AWS)  
+**GitHub Repo:** https://github.com/03felsam/AWS-mov25
 
 ##  Inledning
 
 Företaget Nordvik har hyrt in oss för att driftsätta och konfigurera deras nya aws miljö och användarportal. Detta involverar planering och hantedring av budget samt infrastruktur från deras krav. Därför kommer jag argumentera för det positiva och negativa som vi kan designa denna miljö runt. 
+
+## AWS-tjänster och virtualisering
+
+### Compute
+
+Compute omfattar de AWS-tjänster som används för att köra applikationer och bearbeta information.
+
+I Nordviks miljö används Amazon EC2 för att köra WordPress-webbservrarna. Auto Scaling Group hanterar antalet instanser och kan starta eller ersätta servrar efter behov. Application Load Balancer fördelar inkommande trafik mellan webbservrarna.
+
+### Network
+
+Network omfattar tjänster och funktioner som styr hur resurser kommunicerar med varandra och med internet.
+
+I miljön används VPC(Virtual Private Cloud) för att skapa ett isolerat nätverk. VPC delas upp i 2 publika och 2 privata subnät i två Availability Zones. Internet Gateway ger internetåtkomst till de publika subnäten. Security Groups och Network ACL används för att begränsa nätverkstrafiken genom regler om internettrafik vilket finns i våran natverk2.yaml.
+
+### Storage
+
+Storage omfattar tjänster för lagring av filer, databaser och säkerhetskopior.
+
+Nordvik använder Amazon RDS med MariaDB för webbplatsens databas. Amazon EFS används för delade WordPress-filer vilket automatiskt ökar och minskar i storlek och Amazon S3 General purpose buckets för säkerhetskopiorlagring. RDS och EFS är krypterade och databasen är placerad i privata subnät utan internet åtkomst.
+
+### Skapa backup av databasen
+
+````
+mysqldump --single-transaction -h <din endpoint> -u admin -p wordpress >wordpress-<datum>.sql
+````
+
+Ladda därefter upp backup-filen till S3:
+
+````
+aws s3 cp wordpress-<datum>.sql s3://novatrix-backup-<namn>-01/backup/
+````
+
+Ta bort lokala kopian
+````
+rm wordpress-2026-11-23.sql
+````
+
+### Varför central monitorering är viktig
+
+I Nordviks miljö används flera webbservrar som kan startas och ersättas automatiskt av Auto Scaling. Därför är det viktigt att övervaka hela miljön centralt i stället för att kontrollera varje server manuellt.
+
+CPU-övervakning visar om processorkapaciteten börjar bli otillräcklig. Minnesövervakning upptäcker om applikationen använder för mycket RAM. Diskövervakning varnar när lagringsutrymmet börjar ta slut. Central loggning gör det möjligt att samla och söka efter fel från flera servrar på samma plats.
+
+Med CloudWatch-larm och aviseringar via SNS kan driftansvariga få information när gränsvärden överskrids. Det gör att problem kan upptäckas och åtgärdas tidigare, vilket minskar risken för avbrott och försämrad prestanda.
 
 ##  Deployment 
 
@@ -13,12 +62,18 @@ I detta avsnitt dokumenteras installationen i den ordning som CloudFormation-sta
 ### Steg 1 – `network2.yaml`
 
 **Deployment:** Skapa nätverksinfrastrukturen. 
-MyIp borde konfigureras efter företagets subnet men kommer under denna labb vara min IP
 
-```bash
-aws cloudformation deploy --template-file network2.yaml --stack-name nordvik-natverk --parameter-overrides MyIp=$(curl -s https://checkip.amazonaws.com)/32
-```
+I detta testmiljö använder jag min ip adress för access till ssh anslutningar. Medans uppgiften vill att all från ett företags subnätet 198.51.100.0/24. Därför har jag två kommandon nedanför beroende på vilken som ska användas i miljön.
 
+Din IP:
+````bash
+aws cloudformation deploy --template-file natverk2.yaml --stack-name nordvik-natverk --parameter-overrides MyIp=$(curl -s https://checkip.amazonaws.com)/32
+````
+
+Officiell företags subnet:
+````bash
+aws cloudformation deploy --template-file natverk2.yaml --stack-name nordvik-natverk --parameter-overrides MyIp=198.51.100.0/24
+````
 **Innehåll**
 
 - VPC som utgör det privata nätverket i AWS.
@@ -35,7 +90,7 @@ aws cloudformation deploy --template-file network2.yaml --stack-name nordvik-nat
 **Deployment:** Skapa databas och gemensam fillagring.
 
 ```bash
-aws cloudformation deploy --template-file database2.yaml --stack-name nordvik-databas
+aws cloudformation deploy --template-file databas2.yaml --stack-name nordvik-databas
 ```
 
 **Innehåll**
@@ -52,7 +107,7 @@ Databasen innehåller webbplatsens information och ska inte kunna nås direkt fr
 
 **Deployment:** Skapa behörigheter för EC2-servrarna.
 
-**Förkrav** En skapad databucket och en skapad backup bucket med en backup folder i. 
+**Förkrav** En skapad S3 General purpose bucket som heter någonting med databucket och en skapad S3 General purpose bucket vid namn backup bucket men en folder nämnd backup innuti. 
 
 ```bash
 aws cloudformation deploy --template-file iam.yaml --stack-name nordvik-iam --parameter-overrides DataBucket=nordvik-data-03felsam BackupBucket=nordvik-backup-03felsam --capabilities CAPABILITY_NAMED_IAM
@@ -208,7 +263,7 @@ IAM-rollen ger EC2-instanserna de behörigheter de behöver utan att åtkomstnyc
 
 RDS MariaDB används för WordPress-databasen och EFS för delade webbplatsfiler. S3 används för säkerhetskopior utanför webbservrarna.
 
-Databasens automatiska säkerhetskopiering och S3-lagringens livscykelregler behöver kontrolleras mot kravet på 30 dagars lagring. EFS och RDS är krypterade.
+Databasens automatiska säkerhetskopiering och S3-lagringens livscykelregler har nått kravet på 30 dagars lagring innan filerna tas bort genom Lifecycle rules. EFS och RDS är krypterade. Loggar har även en retention av 30 dagar.
 
 Angående lagring på databasen valdes 20 GB vilket är betydligt mer än uppgiften behöver men är enkelt att hantera i flera år frammåt. Detta är för att databasen har en satt gräns och borde ha extra plats att växa med miljö till skillnad från EFS som automatiskt växer med det faktiska lagringsbehovet.
 
@@ -279,6 +334,15 @@ Framtida förbättringar är att flytta webbservrarna till privata subnät, inf�
 ### Cloud Naitive
 
 Nordviks nuvarande miljö använder EC2-servrar för att köra WordPress. För att utveckla cloud native kan Nordvik fokusera på att minska manuellt serverunderhåll, automatisera driftsättningar och använda fler hanterade AWS-tjänster.
+
+### Virtualiseringsnivåer
+För att enklare förstå varför containers kan vara vägen frammåt för nordvik måste vi prata om alla virtualiseringsnivåer.
+
+**Virtuella maskiner (VM):** En virtuell maskin fungerar som en egen server med operativsystem och tilldelade resurser. Amazon EC2 är exemplet vi använder i våran nuvarande miljö. Vi kan själva installera och administrera operativsystem och programvara men tar mycket kunskaper och tid att underhålla och sätta upp.
+
+**Containers:** Containers paketerar en applikation tillsammans med dess beroenden. De delar värdsystemets operativsystemkärna och är därför ofta lättare att starta och flytta än traditionella virtuella maskiner. AWS ECS tillsammans med Fargate kan användas för att köra containers utan att själv administrera underliggande servrar. På detta sättet behöver administratörerna för nordvik inte hantera själva servern och operativsystemet utan bara applikationen. Detta gör hantering av Nordviks it miljön enklare då AWS hantera mycket av resursens.
+
+**Serverless:** Serverless innebär att AWS hanterar infrastrukturen som kör koden. Utvecklaren fokuserar på själva funktionen i stället för att administrera servrar genom kod. AWS Lambda är ett exempel där kod kan köras vid händelser eller enligt ett schema. Super enkelt att sätta upp och underhålla då vi inte hanterar någon form av drift. Men kostar per anropelse av koden vilket skulle göra det väldigt dyrt för våran miljö. Dessutom är komplicerade applicationer svårare att bygga på serverless vilket är varför serverless bör användas för enklare arbeten.
 
 ### 1. Containrar – ECS och Fargate
 

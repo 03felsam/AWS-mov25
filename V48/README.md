@@ -1,342 +1,450 @@
-# V48 
+# V48 – Central monitorering och Cloud Native
 
 **Av:** Felix Samuelsson  
 **Kurs:** Amazon Web Services (AWS)  
 **GitHub Repo:** https://github.com/03felsam/AWS-mov25
 
-## Cloudwatch
+## 1. Inledning och syfte
 
-Sök på cloudwatch och sök på classic metrics
+Syftet med denna uppgift är att bygga vidare på den skalbara AWS-lösningen från vecka 47 och införa central monitorering med Amazon CloudWatch. Målet är att kunna övervaka systemets prestanda, samla loggar centralt och få larm när viktiga resurser når kritiska nivåer.
 
-På browse ska vi hitta ec2 och sedan trycka på By autoscaling group.
-hitta CPUutilization där du kan använda den i graphed metrics för att se användingen
+Uppgiften omfattar även en introduktion till cloud native genom att undersöka hur en del av lösningen kan köras med AWS Lambda, som är en serverless-tjänst.
 
-Hitta lastbalanserarens mätvärden och spara numren på sista biten av koden du får ut.
-````
+Genom central monitorering blir det enklare att upptäcka problem, följa systemets belastning och agera innan problemen påverkar användarna.
+
+## 2. Central monitorering med CloudWatch
+
+### 2.1 Övervakning av EC2 och Auto Scaling
+
+Först öppnade jag Amazon CloudWatch och navigerade till **Metrics** och därefter **Classic metrics**.
+
+Under Browse valde jag EC2 och sedan **By Auto Scaling Group**. Där kunde jag hitta mätvärdet `CPUUtilization`, som visar hur mycket processorkapacitet webbservrarna använder.
+
+Genom att visa mätvärdet i en graf kan jag följa CPU-användningen över tid och se om belastningen ökar. Eftersom lösningen använder Auto Scaling är det viktigt att övervaka hela servergruppen och inte bara en enskild EC2-instans.
+
+### 2.2 Övervakning av lastbalanseraren
+
+Jag hämtade först lastbalanserarens ARN med följande kommando:
+
+```bash
 aws elbv2 describe-load-balancers --names novatrix-alb --query "LoadBalancers[0].LoadBalancerArn" --output text
-````
+```
 
-classic metrics -> browse ApplicationELB -> per AppEL per TG metrics sök sedan på de sista nummren Välj request count och ändra statistic till sum, Gå sedan tillbaka och lägg också till target response time som ska vara på average.
+Därefter gick jag tillbaka till CloudWatch och valde **Classic metrics → ApplicationELB → Per AppELB, per TG Metrics**. Jag sökte efter de sista siffrorna i ARN-numret för att hitta rätt lastbalanserare och målgrupp.
 
-Gå sedan tillbaka och välj healthy host count och unhealthy hostcount som båda ska vara på maximum.
+Jag lade till följande mätvärden:
 
-Slutligen kan vi se allting som händer 
-![alt text](image.png)
+- **Request Count:** Visar antalet förfrågningar som lastbalanseraren tar emot. Statistik ändrades till `Sum`.
+- **Target Response Time:** Visar hur lång tid det tar för målinstanserna att svara. Statistik ändrades till `Average`.
+- **Healthy Host Count:** Visar antalet fungerande målservrar. Statistik ändrades till `Maximum`.
+- **Unhealthy Host Count:** Visar antalet målservrar som inte fungerar som de ska. Statistik ändrades till `Maximum`.
 
-## Cloudwatch agenten
+![](image.png)
 
-Vi måste lägga till så våran novatrix-ec2-s3-read roll kan nå våran cloudwatch serverpolicy genom att lägga till denna raden.
-![alt text](image-1.png)
+Dessa mätvärden gör det möjligt att följa både trafikmängden och hälsostatusen för webbservergruppen.
 
-Deploya detta med no execute changeset och verifiera att vårn roll som vi ändrar har modify på sig och inte replace
-````
+## 3. Installation och konfiguration av CloudWatch Agent
+
+För att kunna övervaka minne och diskutrymme behöver EC2-instanserna en CloudWatch Agent. Standardmätvärden från EC2 innehåller bland annat CPU-användning, men minnes- och diskdata behöver samlas in med agenten.
+
+### 3.1 Behörigheter för EC2-rollen
+
+Först behövde jag ge IAM-rollen `novatrix-ec2-s3-read` tillgång till CloudWatch Agent-serverpolicyn. Detta gjordes genom att lägga till `CloudWatchAgentServerPolicy` i våran Uppdateradewebb.yaml fil.
+
+![test](image-1.png)
+
+
+Jag skapade därefter en ändringsuppsättning med följande kommando:
+
+```bash
 aws cloudformation deploy --template-file Uppdateradwebb.yaml --stack-name novatrix-webb --capabilities CAPABILITY_NAMED_IAM --parameter-overrides KeyName=novatrix-key DataBucket=novatrix-data-03felsam-01 BackupBucket=novatrix-backup-03felsam --no-execute-changeset
+```
 
-````
-Verifiera sedan med detta
+Innan ändringen genomfördes kontrollerade jag att CloudFormation planerade att ändra den befintliga rollen och inte ersätta den.
 
-````
+```bash
 CS=$(aws cloudformation list-change-sets --stack-name novatrix-webb --query "Summaries[0].ChangeSetName" --output text); echo "CS=$CS"; aws cloudformation describe-change-set --stack-name novatrix-webb --change-set-name "$CS" --query "Changes[].ResourceChange.[Action,LogicalResourceId,Replacement]" --output table
+```
 
-````
-Om det det står modify webrole false borde allting fungera!
-![alt text](image-2.png)
+Om resultatet visar `Modify` för `WebRole` och `False` för ersättning innebär det att rollen ändras utan att ersättas.
 
-executa sedan changesetttet med följande kommando
-````
+![](image-2.png)
+
+När ändringen var kontrollerad genomförde jag den med följande kommando:
+
+```bash
 aws cloudformation execute-change-set --stack-name novatrix-webb --change-set-name "$CS" && aws cloudformation wait stack-update-complete --stack-name novatrix-webb && echo "novatrix-webb UPDATE_COMPLETE"
-````
+```
 
-För att verifiera
-````
+För att kontrollera att policyn kopplats till rollen använde jag:
+
+```bash
 aws iam list-attached-role-policies --role-name novatrix-ec2-s3-read --query "AttachedPolicies[].PolicyName" --output table
-````
-Om CloudWatchAgentServerPolicy poppar upp fungerar allting
+```
 
-Sök på parameter store
-och sedan på Create parameter med följande specifikationer
+När `CloudWatchAgentServerPolicy` visas i resultatet är behörigheten kopplad till rollen.
 
-- Name: AmazonCloudWatch-novatrix
-- Tier: Standard
-- Type: String
-- Data type: text
-- Value: kopiera våran agent-config.json fil på fältet,  Den kommer även fårga om du vill använda json i en popup tryck på use without type annars behöver du betala extra.
-![alt text](image-3.png)
+### 3.2 Skapa konfiguration i Parameter Store
 
-Sedan kan du skapa parametern!
+Nästa steg var att skapa en parameter i AWS Systems Manager Parameter Store. Parametern används för att lagra CloudWatch Agent-konfigurationen så att instanserna kan hämta samma inställningar.
 
-För att verifiera att allting fungerar kör följande kommando
-````
+Jag skapade en parameter med följande inställningar:
+
+- **Name:** `AmazonCloudWatch-novatrix`
+- **Tier:** Standard
+- **Type:** String
+- **Data type:** text
+- **Value:** Innehållet från filen `agent-config.json`
+
+När AWS frågade om JSON-typen valde jag att använda värdet utan den extra typen, för att undvika en eventuell extra kostnad.
+
+![](image-3.png)
+
+För att kontrollera att parametern skapats och innehåller data använde jag följande kommando:
+
+```bash
 aws ssm get-parmeter --name AmazonCloudWatch-novatrix --query "Parameter.[Name,Version,Value]" --output text | head -5
-````
-em den funkar och har någon data is sig ska du få detta som svar vilket visar att den har data i sig, eller någontign
-![alt text](image-4.png)
+```
 
-## Skapa loggrupper
+Resultatet visar parameterns namn, version och innehåll.
+![](image-4.png)
 
-Cloudwatch -> log management -> create log group
+### 3.3 Skapa centrala loggrupper
 
-Skapa grupper med namnet i våran agent-config
+För att samla webbserverloggar centralt skapade jag två loggrupper i CloudWatch under **Log management → Create log group**.
 
-alltså 
-- log group name: /novatrix/httpd/access
-- retention: 14 dagar
+Följande loggrupper skapades:
 
-och en till 
-- Log group name: /novatrix/httpd/error
-- retention : 14 dagar
+| Log group | Retention |
+|---|---|
+| `/novatrix/httpd/access` | 14 dagar |
+| `/novatrix/httpd/error` | 14 dagar |
 
-## New launch template
-Gå till launch templates och välj den vi har skapat tidigare, välj actions -> modify(create new version)
+Access-loggen innehåller information om inkommande HTTP-förfrågningar, medan error-loggen innehåller felmeddelanden från webbservern.
 
-Sätt en description : Cloud watch agent
-Source template : 1(default)
+Genom att samla loggarna centralt kan jag söka efter fel och följa vad som händer på flera instanser från samma plats.
 
+### 3.4 Uppdatera Launch Template
 
-gå till advanced och sedan user data och lägg till
+För att installera CloudWatch Agent automatiskt på instanserna uppdaterade jag den befintliga Launch Template.
 
-````
+Jag gick till **EC2 → Launch Templates**, valde den befintliga mallen och sedan **Actions → Modify (create new version)**.
+
+Jag angav beskrivningen `Cloud watch agent` och använde version 1 som källmall.
+
+Under Advanced settings och User data lade jag till följande:
+
+```bash
 #!/bin/bash
 dnf install -y amazon-cloudwatch-agent
 /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config \
 -m ec2 -s -c ssm:AmazonCloudWatch-novatrix
-````
+```
 
-skapa sedan denna template
+Därefter skapade jag den nya versionen av Launch Template och satte version 2 som standardversion.
 
-gå till actions på våran launch template och set default version till 2
+Jag gick sedan till Auto Scaling Group och uppdaterade dess Launch Template så att den använde version 2.
 
-Därefter ska vi navigera till våran auto scaling group och edita våran launch template så denblir version 2. Det fungerar även att sätta den till Default vilket automatisk hämtar rätt verision från våran launch template.
+### 3.5 Instance Refresh
 
-## Instance Refresh
-Gå till instance refresh fliken på våran Auto scaling group
-Välj Terminate and launch
-Healthy Percentage = 50% och sedan start refresh
+Eftersom befintliga EC2-instanser inte automatiskt kör den nya User Data-konfigurationen behövde jag uppdatera instanserna.
 
-Detta kommer ta ungefär 10 minuter men vad du gör är att gå till våran Autoscaling group och sedan till Instance Refresh. Tryck sedan på skapa instance refresh och ändra healthy procentage från 90 till 50. Därefter starta instance refresh
+Jag navigerade till Auto Scaling Group och valde fliken **Instance Refresh**.
 
-om allting går som planerat kommer instanserna starta om och få med våran nya user data fil som kommer att köras och det kommer dyka upp en ny flik på cloudwatch som heter CWAgent. Där vi kan då se vilken data vi har och att länkningen mellan våran instans och cloudwatch fungerar. 
+Jag valde följande inställningar:
 
-![alt text](image-5.png)
- 
+- **Strategy:** Terminate and launch
+- **Healthy Percentage:** 50 %
 
-Våran uppsättning fixar även logs! i Logs managemtent i våran Log groups finns det nu logstreams fårn våra datorer som är länkade!
+Därefter startade jag Instance Refresh.
 
-## Log Analytics
-gå till log analytics
+Detta gör att Auto Scaling Group successivt ersätter de gamla instanserna med nya instanser som använder den uppdaterade Launch Template.
 
-Där vi väljer villken log group vi vill söka i och själva search querys finns att hitta i log-insights.txt filen 
+När uppdateringen var klar kunde jag se en ny mätvärdeskategori i CloudWatch som heter `CWAgent`. Där visas bland annat information om minne och disk.
 
-## larm
+Jag kunde även se att nya log streams skapades i de centrala loggrupperna. Detta bekräftade att instanserna skickade sina loggar till CloudWatch.
 
-### SNS
-Gå till amazon simple notificvatoin service 
-Sätt ett topic namne jag valde novatrix-larm
-välj sedan next step
+## 4. Central loggning och Log Analytics
 
-- Details:  standard
-- Name: novatrix-larm
-tryck sedan på create topic
+När CloudWatch Agent var installerad kunde jag samla loggar från webbservrarna på ett centralt ställe.
 
-Tryck sedan på create subscription
-- Protocol : email
-- Endpoint: jag skriver i mitt skolmail 
-Tryck sedan på create subscription
-Därefter måste du confirma ett mail du får för att alarmet ska fungera och seda är den igång!
+Jag använde CloudWatch Logs och navigerade till **Log Analytics** för att söka i loggarna.
 
-### CPU Grupplarm
-Gå till cloudwatch och sedan alarms
-Där du skapar ett alarm
-- Datasource : Metrics
-- Type: classic
-- Select metric: EC2-> By auto scaling group -> CPU utilization
-- AutoScalingGroupName : novatrix-web-asg
-    - Statistic: Average
-    - Period 5 MInutes
-    - Threshold Type: Static
-        - Whenever cputilization is great than 70 
+Där valde jag vilken log group jag ville undersöka. För att göra sökningarna enklare använde jag färdiga sökfrågor från filen `log-insights.txt`.
 
-Tryck next
-- Alarm State trigger: in alarm
-- Send a notification to the following SNS topic: Select and existing SNS topic
-- Send a notification to: novatrix-larm
+Central loggning är särskilt användbart när lösningen består av flera EC2-instanser. I stället för att ansluta till varje server separat kan jag undersöka loggarna från samtliga instanser i CloudWatch.
 
-Tryck Add notification
-- Alarm State trigger: OK
-- Send a notification to the following SNS topic: Select and existing SNS topic
-- Send a notification to: novatrix-larm
+Det gör det enklare att hitta återkommande fel, undersöka problem och följa upp händelser i systemet.
 
-Tryck next
-- Alarm name: novatrix-cpu-hog
-- Alarm description: Average CPU in the web group is high check scaling and Activity
+## 5. Skapa larm med SNS och CloudWatch
 
-Tryck next och sedan Create
+För att kunna få information när något går fel skapade jag larm i CloudWatch. Larmen kopplades till Amazon SNS, som skickar e-postmeddelanden när ett larm aktiveras.
 
-Därefter kommer du få vänta tills den blir status OK och få ett mail. 
+### 5.1 Skapa SNS-topic
 
-## Minne larm
+Jag öppnade Amazon Simple Notification Service och skapade ett nytt topic med följande inställningar:
 
-- Datasource : Metrics
-- Type: classic
-- Select metric: CWAgent -> AutoScalingGroupName -> mem_used_percent
-- AutoScalingGroupName : novatrix-web-asg
-    - Statistic: Maximum
-    - Period 5 MInutes
-    - Threshold Type: Static
-        - Whenever mem_used_percent is greater than 85 
+- **Type:** Standard
+- **Name:** `novatrix-larm`
 
-Tryck next
-- Alarm State trigger: in alarm
-- Send a notification to the following SNS topic: Select and existing SNS topic
-- Send a notification to: novatrix-larm
+Efter att topicet skapats lade jag till en subscription:
 
-Tryck next
-- Alarm name: novatrix-minne
-- Alarm description: used memory for web instans is greater than 85% 
+- **Protocol:** Email
+- **Endpoint:** Min skolmejladress
 
-Tryck next och sedan Create
+För att e-postaviseringarna skulle fungera behövde jag bekräfta prenumerationen via länken som skickades till min e-postadress.
 
-### Disk used %
+### 5.2 CPU-larm
 
-- Datasource : Metrics
-- Type: classic
-- Select metric: CWAgent -> AutoScalingGroupName -> disk_used_percent
-- AutoScalingGroupName : novatrix-web-asg
-    - Statistic: Maximum
-    - Period 5 MInutes
-    - Threshold Type: Static
-        - Whenever disk_used_percent is greater than 85 
+Jag skapade ett CloudWatch-larm för CPU-användningen i webbservergruppen.
 
-Tryck next
-- Alarm State trigger: in alarm
-- Send a notification to the following SNS topic: Select and existing SNS topic
-- Send a notification to: novatrix-larm
+Inställningarna var:
 
-Tryck next
-- Alarm name: novatrix-disk
-- Alarm description: used diskpace for web instans is greater than 85% 
+- **Datasource:** Metrics
+- **Type:** Classic
+- **Metric:** EC2 → By Auto Scaling Group → CPUUtilization
+- **AutoScalingGroupName:** `novatrix-web-asg`
+- **Statistic:** Average
+- **Period:** 5 Minutes
+- **Threshold Type:** Static
+- **Condition:** CPU utilization greater than 70 %
 
-Tryck next och sedan Create
+Jag kopplade larmet till SNS-topicet `novatrix-larm` och valde att få aviseringar när larmet går till både `ALARM` och `OK`.
 
-### UnHealthy hosts
+Larmet fick namnet `novatrix-cpu-hog`.
 
-- Datasource : Metrics
-- Type: classic
-- Select metric: ApplicationELB -> Per AppELB, per TG Metrics -> Sök sedan på din lastbalancerares arn genom kommandot vi använde först och hitta UnHealthyHOstCount från den specifika loadbalancern. 
-- AutoScalingGroupName : targetgroup/novatrix-web-tg/
-    - Statistic: Maximum
-    - Period 1 MInutes
-    - Threshold Type: Static
-        - Whenever UnHealthyHOstCount is greater than 1
-        - Additional Configuration: 
-            - Datapoints to alarm:  3 out of 3
-            - Treat missing data as good (not breaching threshold)
+Beskrivningen är: `Average CPU in the web group is high check scaling and Activity`.
 
-Tryck next
-- Alarm State trigger: in alarm
-- Send a notification to the following SNS topic: Select and existing SNS topic
-- Send a notification to: novatrix-larm
+Larmet gör det möjligt att upptäcka hög CPU-belastning och undersöka om Auto Scaling behöver starta fler instanser.
 
-Tryck next
-- Alarm name: novatrix-unhealthy
-- Alarm description: Unhealthy hosts have been detected!
+### 5.3 Minneslarm
 
-Tryck next och sedan Create
+Därefter skapade jag ett larm för minnesanvändningen.
 
-## Verifiera Larm
+Inställningarna var:
 
+- **Datasource:** Metrics
+- **Type:** Classic
+- **Metric:** CWAgent → AutoScalingGroupName → mem_used_percent
+- **AutoScalingGroupName:** `novatrix-web-asg`
+- **Statistic:** Maximum
+- **Period:** 5 Minutes
+- **Threshold Type:** Static
+- **Condition:** mem_used_percent greater than 85 %
 
-````
+Larmet kopplades till SNS-topicet `novatrix-larm`.
+
+Jag döpte larmet till `novatrix-minne`.
+
+Beskrivningen är: `used memory for web instans is greater than 85%`.
+
+Minnesövervakning är viktig eftersom en server kan få problem även om CPU-användningen är låg. Om minnet tar slut kan applikationen bli långsam eller sluta fungera.
+
+### 5.4 Disklarm
+
+Jag skapade även ett larm för diskutrymmet.
+
+Inställningarna var:
+
+- **Datasource:** Metrics
+- **Type:** Classic
+- **Metric:** CWAgent → AutoScalingGroupName → disk_used_percent
+- **AutoScalingGroupName:** `novatrix-web-asg`
+- **Statistic:** Maximum
+- **Period:** 5 Minutes
+- **Threshold Type:** Static
+- **Condition:** disk_used_percent greater than 85 %
+
+Larmet kopplades till SNS-topicet `novatrix-larm` och fick namnet `novatrix-disk`.
+
+Beskrivningen är: `used diskpace for web instans is greater than 85%`.
+
+Diskövervakning är viktig eftersom loggar, programfiler och annan data kan fylla upp diskutrymmet. Om disken blir full kan webbservern få problem med att skriva filer och fungera korrekt.
+
+### 5.5 Larm för unhealthy hosts
+
+För att övervaka webbservernas hälsostatus skapade jag ett larm för antalet unhealthy hosts i Application Load Balancer.
+
+Inställningarna var:
+
+- **Datasource:** Metrics
+- **Type:** Classic
+- **Metric:** ApplicationELB → Per AppELB, per TG Metrics
+- **Metric:** UnHealthyHostCount
+- **Target Group:** `targetgroup/novatrix-web-tg/`
+- **Statistic:** Maximum
+- **Period:** 1 Minute
+- **Threshold Type:** Static
+- **Condition:** UnHealthyHostCount greater than 1
+- **Datapoints to alarm:** 3 out of 3
+- **Treat missing data:** not breaching threshold
+
+Larmet kopplades till SNS-topicet `novatrix-larm` och fick namnet `novatrix-unhealthy`.
+
+Beskrivningen är: `Unhealthy hosts have been detected!`.
+
+Detta larm gör det möjligt att upptäcka om webbservrarna inte längre svarar korrekt på lastbalanserarens hälsokontroller.
+
+## 6. Verifiering av larm
+
+För att kontrollera att larmkedjan fungerade använde jag följande kommando för att manuellt sätta CPU-larmet i ALARM-läge:
+
+```bash
 aws cloudwatch set-alarm-state --alarm-name novatrix-cpu-hog \
     --state-value ALARM --state-reason "Test av larmkedjan"
-````
-DEtta skickar ett mail till oss som vi kan se här med anledningen test av larmkedjan 
-![alt text](image-6.png)
+```
 
-och det visas även i våran portal
-![alt text](image-7.png)
+Efter testet fick jag ett e-postmeddelande med anledningen `Test av larmkedjan`.
 
-## Dashboard
-Det är ett fåtal dashboards man får gratis men kosta om du har många
+![](image-6.png)
 
-Gå till cloudwatch -> dashboards -> create dashboard
-Jag döper min till novatrix-drift
+Jag kunde även se att larmets status ändrades i AWS-portalen.
 
-När du kommer till widgets lägger vi in bara saker fårn cloudwatch, detta gör vi på Datatype: alarms, och sedan alarm status, next, där vi sedan väljer allting vi skapade
-![alt text](image-8.png)
+![](image-7.png)
 
-Efter du har skapat upp detta tryck på save och sedan den svata plustecknet bredvid save. Därefter lägger vi till Line och hittar allting i våra metric graphs. Alltså 
+Detta verifierade att CloudWatch kunde ändra larmstatus och att SNS kunde skicka en avisering till den registrerade e-postadressen.
 
-- EC2-> By auto scaling group -> CPU utilization med average som val 
+## 7. CloudWatch Dashboard
 
-- CWAgent -> AutoScalingGroupName -> disk_used_percent och mem_used_percent som visar maximum
+För att få en samlad överblick över systemets status skapade jag en CloudWatch Dashboard.
 
-- ApplicationELB -> Per AppELB, per TG Metrics -> Sök sedan på din lastbalancerares arn, och sedan välj UnHealthyHostCount med Maximum
+Jag navigerade till **CloudWatch → Dashboards → Create dashboard** och döpte dashboarden till `novatrix-drift`.
 
-- Välj Number istället för line graph, och sedan All -> application ELB -> Per AppELB metrics -> sök på lastbalncerarens ARN och hitta RequestCount, Detta vill vi ha sum på varje 60sek.
+Jag började med att lägga till en widget för larmstatus. Där valde jag **Datatype: Alarms** och sedan **Alarm status**. Därefter lade jag till de larm som skapats tidigare.
 
-Så ser det slutligen ut såhär!
-![alt text](image-9.png)
+![](image-8.png)
 
-## Skapa funktion
+Sedan lade jag till grafer för följande mätvärden:
 
-Sök på lambda
-tryck påp create an event function
+- **EC2 → By Auto Scaling Group → CPUUtilization:** Average.
+- **CWAgent → AutoScalingGroupName → disk_used_percent:** Maximum.
+- **CWAgent → AutoScalingGroupName → mem_used_percent:** Maximum.
+- **ApplicationELB → Per AppELB, per TG Metrics → UnHealthyHostCount:** Maximum.
+- **ApplicationELB → Per AppELB Metrics → RequestCount:** Sum per 60 seconds.
 
-Vi kommer konfigurera det på detta sättet
-- Author from scratch
-- Function name: novatrix-sajtkoll
-- Runtime source: aws_managed runtimes
-- Runtime: Python 3.12
+På så sätt samlas de viktigaste mätvärdena och larmen på en och samma plats.
 
-tryck sedan på create event function
+Dashboarden gör det enklare att snabbt se om systemet har hög belastning, om diskutrymmet eller minnet börjar ta slut och om någon webbserver inte fungerar som den ska.
 
-När den är skapad går vi till Code tabben och klistrat in hela innehållet i sajtkoll.py och tryck sedan på deploy
+![](image-9.png)
 
-Gå sedan till Configuratoin och editgeneral configuration där vi ändrar timeout tiden från 3 sekunder till 20 sekunder och sparar.
+## 8. Cloud Native – AWS Lambda
 
-Gå sedan till enviroment vaiable där ni lägger in SITE_URL som key och http länken till eran sida som value
+Som en del av uppgiften undersökte jag hur en del av lösningen kan köras serverless. Jag valde att använda AWS Lambda för att skapa en funktion som kontrollerar om webbplatsen är tillgänglig.
 
- Sedan lägger ni även till SITE_NAME med value novatrix 
+Lambda innebär att kod kan köras utan att jag själv behöver hantera eller underhålla en server. AWS ansvarar för infrastrukturen som kör funktionen.
 
- ![alt text](image-10.png)
+### 8.1 Skapa Lambda-funktionen
 
- ## Rättighet och Test
+Jag sökte efter AWS Lambda och valde att skapa en funktion med följande inställningar:
 
- Gå till permissions
- Tryck på Role name, Den borde heta novatrix-sajtkoll-role-(random bokstäver)
+- **Author from scratch**
+- **Function name:** `novatrix-sajtkoll`
+- **Runtime source:** AWS managed runtimes
+- **Runtime:** Python 3.12
 
- Kopiera inline Policy on the functions role som ligger som en kommentar på sajtkoll.py 
+När funktionen hade skapats öppnade jag fliken **Code** och klistrade in innehållet från filen `sajtkoll.py`. Därefter valde jag Deploy för att publicera koden.
 
-tryck på add permissions create inline policy
+### 8.2 Konfigurera funktionen
 
-Där du sedan går till JSON format och klistrar in inline policy som vi precis kopierade
-![alt text](image-11.png)
-Så!
+Under **Configuration → General configuration → Edit** ändrade jag timeout från 3 sekunder till 20 sekunder.
 
-Därefter trycket vi pånästa och döper den till put-metric som du därefter trycker på create policy
+Därefter gick jag till Environment variables och lade till följande variabler:
 
-### Verifiering och retention
-Gå tillbaka till våran sajtkoll och tryck på test fliken och sedan på test knappen så får du ett svar om den fungerade eller inte.
-![alt text](image-12.png)
+| Key | Value |
+|---|---|
+| `SITE_URL` | HTTP-adressen till webbplatsen |
+| `SITE_NAME` | `novatrix` |
 
-Gå sedan till tabben Monitoring och tryck på knappne View cloudwatch logs. 
+Miljövariablerna gör det möjligt att konfigurera vilken webbplats funktionen ska kontrollera utan att behöva ändra själva koden.
 
-När du kommer till loggruppen trycker du på actions och retention settings och ändrar det till två veckor
+![](image-10.png)
 
-### Schema och larm
+### 8.3 Behörigheter för Lambda
 
-På våran sajtkoll tryck på add trigger, lägg eventbridge som den första skapa sedan en ny rule
+För att Lambda-funktionen skulle kunna skicka egna mätvärden till CloudWatch behövde den en IAM-policy med rätt behörigheter.
 
-- Rule name: novatrix-sajtkoll-schema
-- Schedule expression: rate(5 minutes)
+Jag öppnade fliken **Permissions** och valde rollnamnet som tillhörde funktionen. Rollen hade ett namn i stil med `novatrix-sajtkoll-role-` följt av slumpmässiga tecken.
 
-tryck sedan på add
+Jag kopierade den inline-policy som fanns som kommentar i filen `sajtkoll.py`.
 
-Gå sedan till cloudwatch -> alarms och skapa ett alarm
+Därefter valde jag **Add permissions → Create inline policy**, öppnade JSON-formatet och klistrade in policyn.
 
-Denna gången vi väljer metric finns Novatrix site check där du går in och väljer Available. Med statistic Minimum och static ska vara mindre än 1. Och på additional configuration ska vi välja datapoints to alarm 2 out of 2 och treat missing data as bad.
+![](image-11.png)
 
-Skicka sedan den till novatrix larm som vanlig och döp den til novatrix-sajtkoll.
+Jag döpte policyn till `put-metric` och skapade den.
 
-Gå sedan till våran dashboard och tryck på edit och lägg till våran nyskapade sajtkoll
+Detta gav Lambda-funktionen de behörigheter som behövs för att skicka mätvärden till CloudWatch.
+
+### 8.4 Testa Lambda-funktionen och loggningen
+
+När konfigurationen var klar gick jag tillbaka till Lambda-funktionen och öppnade fliken **Test**.
+
+Jag körde ett test för att kontrollera att funktionen kunde genomföra webbplatskontrollen och returnera detta resultat.
+![](image-12.png)
+
+Därefter öppnade jag **Monitoring → View CloudWatch logs** för att se funktionens loggar.
+
+I loggruppen ändrade jag retention-inställningen till två veckor.
+
+Loggarna gör det möjligt att undersöka hur funktionen körs och upptäcka eventuella fel.
+
+### 8.5 Schemalägga funktionen med EventBridge
+
+För att webbplatskontrollen skulle köras automatiskt lade jag till en trigger från Amazon EventBridge.
+
+Jag valde att skapa en ny regel med följande inställningar:
+
+- **Rule name:** `novatrix-sajtkoll-schema`
+- **Schedule expression:** `rate(5 minutes)`
+
+Det innebär att Lambda-funktionen körs var femte minut och kontrollerar webbplatsens tillgänglighet.
+
+### 8.6 Skapa larm för webbplatsens tillgänglighet
+
+För att få en avisering om webbplatsen inte är tillgänglig skapade jag ytterligare ett CloudWatch-larm.
+
+Jag valde mätvärdet **Novatrix site check → Available**.
+
+Inställningarna var:
+
+- **Statistic:** Minimum
+- **Threshold Type:** Static
+- **Condition:** Available less than 1
+- **Datapoints to alarm:** 2 out of 2
+- **Treat missing data:** bad
+
+Jag kopplade larmet till SNS-topicet `novatrix-larm` och döpte det till `novatrix-sajtkoll`.
+
+Larmet gör att jag kan få en avisering om webbplatskontrollen visar att webbplatsen inte är tillgänglig.
+
+Slutligen gick jag tillbaka till dashboarden `novatrix-drift`, valde Edit och lade till det nya sajtkontrollarmet.
+
+## 9. Varför central monitorering är viktig
+
+Central monitorering är viktig i en skalbar molnmiljö eftersom resurser kan startas, stoppas och ersättas automatiskt. När en lösning använder Auto Scaling kan det finnas flera EC2-instanser samtidigt, vilket gör det svårt att övervaka varje server manuellt.
+
+Med CloudWatch samlas mätvärden och loggar centralt. Det ger driftansvariga möjlighet att följa systemets status från en gemensam plats.
+
+De viktigaste områdena att övervaka är:
+
+- **CPU:** Visar hur hårt processorn arbetar. Hög CPU-användning kan tyda på att servern behöver mer kapacitet.
+- **Minne:** Visar hur mycket RAM som används. För hög minnesanvändning kan göra applikationen långsam eller orsaka problem.
+- **Disk:** Visar hur mycket diskutrymme som används. En full disk kan göra att webbservern inte kan skriva nya filer eller loggar.
+- **Loggar:** Gör det möjligt att undersöka fel, följa händelser och hitta orsaker till driftproblem.
+
+Larm gör att driftansvariga kan få information när tröskelvärden överskrids. Det minskar risken att problem upptäcks först när användarna påverkas.
+
+Genom att kombinera mätvärden, loggar, larm och en gemensam dashboard blir det enklare att upptäcka problem, felsöka och planera kapaciteten.
+
+## 10. Cloud Native och framtida utveckling
+
+I denna uppgift har jag använt AWS Lambda för att köra en återkommande kontroll av webbplatsens tillgänglighet utan att behöva ha en egen server igång för uppgiften.
+
+Det är ett exempel på serverless och ett steg mot cloud native. Lambda-funktionen startas automatiskt via EventBridge och skickar resultat till CloudWatch.
+
+En annan möjlig utveckling är att flytta webbapplikationen från vanliga EC2-instanser till containrar med Amazon ECS och AWS Fargate. Då kan applikationen köras i containrar utan att vi själva behöver administrera servrarnas operativsystem på samma sätt.
+
+Amazon ECR kan användas för att lagra containeravbilder. Det skulle göra det enklare att hantera versioner och distribuera uppdateringar.
+
+Cloud native innebär inte bara att använda fler AWS-tjänster, utan att välja tjänster som minskar manuellt arbete, förbättrar skalbarheten och gör lösningen mer flexibel.
